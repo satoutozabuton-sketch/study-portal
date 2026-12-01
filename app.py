@@ -1,13 +1,14 @@
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from flask import Flask, render_template_string, request, redirect, session, jsonify, Response
 
 app = Flask(__name__)
 app.secret_key = 'learning_support_colab_secret_key'
 app.config['TEMPLATES_AUTO_RELOAD'] = True
 
+# --- メモリデータベース ---
 USERS = {
-    "chienGG.com": {"password": "114514", "role": "admin"},
+    "chiencity": {"password": "admin123", "role": "admin"},
     "student1": {"password": "password123", "role": "student"}
 }
 
@@ -34,8 +35,10 @@ HOMEWORKS = [
 
 PERSONAL_MEMOS = []
 
+# 新着通知をブラウザへリアルタイムに伝えるためのメッセージキュー
 LATEST_NOTIFICATION = {"title": "", "body": "", "timestamp": 0}
 
+# --- PWA用 マニフェスト & サービスワーカー ---
 @app.route('/manifest.json')
 def manifest():
     manifest_data = {
@@ -92,6 +95,7 @@ def check_notification():
         return jsonify({"has_new": True, "notification": LATEST_NOTIFICATION})
     return jsonify({"has_new": False})
 
+# --- HTML テンプレート ---
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="ja">
@@ -129,10 +133,15 @@ HTML_TEMPLATE = """
     .fc-theme-standard td, .fc-theme-standard th { border-color: #f1f5f9; }
     .fc-event { cursor: pointer; border-radius: 4px; padding: 2px 5px; font-size: 0.85rem; border: none; }
 
-    .memo-input-group { display: flex; flex-direction: column; gap: 8px; }
-    .memo-input-group input { padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; }
+    .form-stack { display: flex; flex-direction: column; gap: 8px; }
+    .form-stack input { padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; font-family: inherit; }
+    .time-row { display: flex; gap: 8px; align-items: center; }
+    .time-row input { flex: 1; min-width: 0; }
+    .time-sep { color: #64748b; font-weight: 600; font-size: 0.85rem; }
     .memo-btn { background: #10b981; color: white; border: none; padding: 8px; border-radius: 6px; cursor: pointer; font-weight: 600; }
     .memo-btn:hover { background: #059669; }
+    .sched-btn { background: #6366f1; color: white; border: none; padding: 8px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    .sched-btn:hover { background: #4f46e5; }
 
     .floating-btn { position: fixed; bottom: 24px; right: 24px; padding: 14px 24px; background: #2563eb; color: white; border: none; border-radius: 50px; cursor: pointer; font-weight: bold; font-size: 0.95rem; box-shadow: 0 8px 20px rgba(37,99,235,0.3); transition: 0.2s; z-index: 900; }
     .floating-btn:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(37,99,235,0.4); }
@@ -167,7 +176,6 @@ HTML_TEMPLATE = """
       }
     }
 
-    // サーバーからの新着通知を定期チェック（ポーリング）
     let lastCheckedTime = Date.now() / 1000;
     setInterval(async () => {
       try {
@@ -184,7 +192,7 @@ HTML_TEMPLATE = """
           }
         }
       } catch(e) {}
-    }, 5000); // 5秒ごとにチェック
+    }, 5000);
 
     var isAdmin = {{ is_admin | tojson }};
     var rawEvents = {{ events | tojson }};
@@ -193,6 +201,9 @@ HTML_TEMPLATE = """
       var cal = new FullCalendar.Calendar(document.getElementById('calendar'), {
         initialView: 'dayGridMonth',
         locale: 'ja',
+        slotMinTime: '06:00:00',
+        slotMaxTime: '24:00:00',
+        scrollTime: '16:00:00',
         headerToolbar: { left: 'prev,next today', center: 'title', right: 'dayGridMonth,timeGridWeek' },
         events: rawEvents,
         eventClick: function(info) {
@@ -201,7 +212,7 @@ HTML_TEMPLATE = """
           var selectedType = info.event.extendedProps.type;
 
           if (selectedType === 'memo') {
-            if (confirm("自分のメモ『" + info.event.title + "』を削除しますか？")) {
+            if (confirm("自分の予定・メモ『" + info.event.title + "』を削除しますか？")) {
               window.location.href = "/delete-memo?id=" + selectedId;
             }
           } else if (isAdmin) {
@@ -217,19 +228,32 @@ HTML_TEMPLATE = """
       renderList();
     });
 
+    function formatTimeLabel(isoStr) {
+      if (!isoStr || !isoStr.includes('T')) return '';
+      return isoStr.split('T')[1].slice(0, 5);
+    }
+
     function renderList() {
       var today = new Date().toISOString().split('T')[0];
-      var evs = rawEvents.filter(e => e.start >= today).sort((a,b) => a.start.localeCompare(b.start));
+      var evs = rawEvents.filter(e => e.start.slice(0, 10) >= today).sort((a,b) => a.start.localeCompare(b.start));
       
       document.getElementById('list').innerHTML = evs.map(e => {
         var clickAttr = (e.url && e.url !== "#") ? `onclick="window.open('${e.url}','_blank')"` : '';
         var cursorStyle = (e.url && e.url !== "#") ? 'cursor:pointer;' : 'cursor:default;';
-        var isMemo = e.type === 'memo';
-        var badge = isMemo ? '<span style="color:#059669;font-size:0.75rem;font-weight:bold;">個人メモ</span>' : '<span style="color:#2563eb;font-size:0.75rem;font-weight:bold;">全体課題</span>';
+        var startTime = formatTimeLabel(e.start);
+        var endTime = formatTimeLabel(e.end);
+        var timeText = startTime ? (endTime ? ` ${startTime}〜${endTime}` : ` ${startTime}`) : '';
+        
+        var badge = '<span style="color:#2563eb;font-size:0.75rem;font-weight:bold;">全体課題</span>';
+        if (e.type === 'schedule') {
+          badge = '<span style="color:#4f46e5;font-size:0.75rem;font-weight:bold;">時間予定</span>';
+        } else if (e.type === 'memo') {
+          badge = '<span style="color:#059669;font-size:0.75rem;font-weight:bold;">個人メモ</span>';
+        }
         
         return `<div ${clickAttr} style="border-left:4px solid ${e.backgroundColor};background:#f8fafc;padding:10px;margin-bottom:8px;border-radius:6px;${cursorStyle}">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <small style="color:#64748b;">⏳ ${e.start.slice(5)}</small>${badge}
+            <small style="color:#64748b;">⏳ ${e.start.slice(5, 10)}${timeText}</small>${badge}
           </div>
           <div style="font-weight:600;margin-top:2px;">${e.title}</div>
         </div>`;
@@ -315,9 +339,24 @@ HTML_TEMPLATE = """
     </div>
 
     <div class="sidebar">
+      <div class="card" style="border-top: 4px solid #6366f1;">
+        <h3>🕒 時間スケジュールを追加</h3>
+        <form action="/add-schedule" method="POST" class="form-stack">
+          <input name="title" placeholder="やること (例: 数学 過去問演習)" required>
+          <input type="date" name="date" required>
+          <div class="time-row">
+            <input type="time" name="start_time" value="17:00" required>
+            <span class="time-sep">〜</span>
+            <input type="time" name="end_time" value="18:00" required>
+          </div>
+          <button type="submit" class="sched-btn">タイムテーブルに追加</button>
+        </form>
+        <p style="font-size: 0.75rem; color: #94a3b8; margin: 8px 0 0 0;">※ カレンダーの「週」表示で時間枠を確認できます</p>
+      </div>
+
       <div class="card" style="border-top: 4px solid #10b981;">
         <h3>📝 自分用メモを追加</h3>
-        <form action="/add-memo" method="POST" class="memo-input-group">
+        <form action="/add-memo" method="POST" class="form-stack">
           <input name="title" placeholder="メモの内容 (例: 単語帳P20まで)" required>
           <input type="date" name="date" required>
           <button type="submit" class="memo-btn">カレンダーに保存</button>
@@ -457,6 +496,33 @@ def add_event():
             "timestamp": datetime.now().timestamp()
         }
 
+    return redirect('/')
+
+@app.route('/add-schedule', methods=['POST'])
+def add_schedule():
+    if 'user_id' in session:
+        title = request.form.get('title', '勉強')
+        date = request.form.get('date', '2026-12-01')
+        start_time = request.form.get('start_time', '17:00')
+        end_time = request.form.get('end_time', '18:00')
+
+        start_iso = f"{date}T{start_time}:00"
+        end_iso = f"{date}T{end_time}:00" if end_time > start_time else None
+
+        item = {
+            "id": str(int(datetime.now().timestamp() * 1000)),
+            "userId": session['user_id'],
+            "title": f"🕒 {title}",
+            "start": start_iso,
+            "backgroundColor": "#6366f1",
+            "borderColor": "#4f46e5",
+            "url": "#",
+            "type": "schedule"
+        }
+        if end_iso:
+            item["end"] = end_iso
+
+        PERSONAL_MEMOS.append(item)
     return redirect('/')
 
 @app.route('/add-memo', methods=['POST'])
