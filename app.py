@@ -8,7 +8,7 @@ app.config['TEMPLATES_AUTO_RELOAD'] = True
 
 # --- メモリデータベース ---
 USERS = {
-    "chiencity": {"password": "admin123", "role": "admin"},
+    "NakaoKakao": {"password": "KakaoNakao", "role": "admin"},
     "student1": {"password": "password123", "role": "student"}
 }
 
